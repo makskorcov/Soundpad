@@ -243,6 +243,7 @@ void MainWindow::playRow(int row) // play sound
 
     player->setSource(QUrl::fromLocalFile(filePath));//load file in player and play sound in headphones
     player->play();
+    bindMicOutput();
     if (micReady) { // if vir_mic ready also play
         micPlayer->setSource(QUrl::fromLocalFile(filePath));
         micPlayer->play();
