@@ -8,7 +8,14 @@
 #include <QLabel>             // text labels
 #include <QDir>               // folders (home path)
 #include <QDoubleSpinBox>     // decimal number fields
-#include "Avtor.h"            // "About author" window
+#include <QApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMessageBox>
+#include <algorithm>
+#include <QSettings>
+#include <QStandardPaths>
 #include "Zavdan.h"           // "Task" window
 #include <QMediaDevices>      // list of audio devices
 #include <QAudioDevice>       // one audio device
@@ -122,19 +129,106 @@ void MainWindow::runEdit()
 
 void MainWindow::on_btnAddSound_clicked()
 {
-    QString filePath =QFileDialog::getOpenFileName(this,"Choise sound","/home","Audio/Video(*.mp3 *.wav *.webm *.mp4 *.ogg *.mkv)");//Support format
-    if(filePath.isEmpty()) return;
-    QFileInfo fileInfo(filePath);//filepath
-    int row = ui->tableWidget->rowCount();
+    QString filePath = QFileDialog::getOpenFileName(this, "Choise sound", "/home",
+                                                    "Audio/Video(*.mp3 *.wav *.webm *.mp4)");
+    if (filePath.isEmpty()) return;
+    addSoundRow(filePath);
+}
+void MainWindow::addSoundRow(const QString &path, const QKeySequence &key)
+{
+    const int row = ui->tableWidget->rowCount();
     ui->tableWidget->insertRow(row);
-
-
-    ui->tableWidget->setItem(row,0,new QTableWidgetItem(fileInfo.fileName()));//number name file in the table
-    ui->tableWidget->setItem(row,1,new QTableWidgetItem(filePath));//path in table
+    ui->tableWidget->setItem(row, 0, new QTableWidgetItem(QFileInfo(path).fileName()));
+    ui->tableWidget->setItem(row, 1, new QTableWidgetItem(path));
     setupHotkeyCell(row);
 
+    if (!key.isEmpty())
+        qobject_cast<QKeySequenceEdit*>(ui->tableWidget->cellWidget(row, 2))->setKeySequence(key);
 }
 
+void MainWindow::deleteSelected()
+{
+    QList<int> rows;
+    for (const QModelIndex &i : ui->tableWidget->selectionModel()->selectedIndexes())
+        if (!rows.contains(i.row())) rows << i.row();
+
+    // з кінця, щоб номери рядків не зсувалися
+    std::sort(rows.begin(), rows.end(), std::greater<int>());
+
+    for (int row : rows) {
+        auto *edit = qobject_cast<QKeySequenceEdit*>(ui->tableWidget->cellWidget(row, 2));
+        delete shortcuts.take(edit);
+        ui->tableWidget->removeRow(row);
+    }
+}
+
+void MainWindow::saveSounds()
+{
+    QString path = QFileDialog::getSaveFileName(this, "Save sounds", QDir::homePath() + "/sounds.json",
+                                                "Sound list (*.json)");
+    if (path.isEmpty()) return;
+    if (QFileInfo(path).suffix().isEmpty()) path += ".json";
+
+    if (!writeSounds(path))
+        QMessageBox::warning(this, "Save", "Cannot save file");
+}
+
+void MainWindow::loadSounds()
+{
+    const QString path = QFileDialog::getOpenFileName(this, "Load sounds", QDir::homePath(),
+                                                      "Sound list (*.json)");
+    if (path.isEmpty()) return;
+
+    if (!readSounds(path))
+        QMessageBox::warning(this, "Load", "Cannot load file");
+}
+
+bool MainWindow::writeSounds(const QString &path)
+{
+    QJsonArray list;
+    for (int row = 0; row < ui->tableWidget->rowCount(); ++row) {
+        auto *edit = qobject_cast<QKeySequenceEdit*>(ui->tableWidget->cellWidget(row, 2));
+        QJsonObject o;
+        o["path"] = ui->tableWidget->item(row, 1)->text();
+        o["hotkey"] = edit->keySequence().toString(QKeySequence::PortableText);
+        list.append(o);
+    }
+
+    QFile f(path);
+    const QByteArray data = QJsonDocument(list).toJson();
+    return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+}
+
+bool MainWindow::readSounds(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isArray()) return false;
+
+    // замінюємо поточний список
+    qDeleteAll(shortcuts);
+    shortcuts.clear();
+    ui->tableWidget->setRowCount(0);
+
+    const QJsonArray list = doc.array();
+    for (const QJsonValue &v : list) {
+        const QJsonObject o = v.toObject();
+        const QString sound = o["path"].toString();
+        if (sound.isEmpty()) continue;
+        addSoundRow(sound, QKeySequence(o["hotkey"].toString(), QKeySequence::PortableText));
+    }
+    return true;
+}
+
+// ~/.local/share/soundpadm/autosave.json
+QString MainWindow::autoSavePath()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    return dir + "/autosave.json";
+}
 
 
 void MainWindow::playRow(int row) // play sound
@@ -252,24 +346,61 @@ void MainWindow::saveBackgrounds()
     }
     QSettings("soundpadm", "soundpadm").setValue("backgrounds", paths);
 }
-// Hotkey field in the third column of the row
 void MainWindow::setupHotkeyCell(int row)
 {
     auto *edit = new QKeySequenceEdit(this);
     ui->tableWidget->setCellWidget(row, 2, edit);
 
-    if (shortcuts.size() <= row) shortcuts.resize(row + 1);
-    // Hotkey changed: delete the old one and create a new one
     connect(edit, &QKeySequenceEdit::keySequenceChanged, this,
-            [this, row](const QKeySequence &seq) {
-                delete shortcuts[row];
-                shortcuts[row] = nullptr;
+            [this, edit](const QKeySequence &seq) {
+                delete shortcuts.take(edit);
                 if (seq.isEmpty()) return;
-                // Pressing the hotkey plays the sound of this row
-                shortcuts[row] = new QShortcut(seq, this);
-                connect(shortcuts[row], &QShortcut::activated, this,
-                        [this, row]() { playRow(row); });
+
+                auto *sc = new QShortcut(seq, this);
+                sc->setEnabled(!globalBox->isChecked());
+                shortcuts.insert(edit, sc);
+
+                // номер рядка шукаємо в момент натискання: після видалення він міняється
+                connect(sc, &QShortcut::activated, this, [this, edit]() {
+                    for (int r = 0; r < ui->tableWidget->rowCount(); ++r)
+                        if (ui->tableWidget->cellWidget(r, 2) == edit) { playRow(r); return; }
+                });
             });
+}
+
+void MainWindow::setGlobalHotkeys(bool on)
+{
+    if (on && !globalKeys->start()) {
+        globalBox->setChecked(false);
+        QMessageBox::warning(this, "Global hotkeys",
+                             "No access to the keyboard.\nRun:  sudo usermod -aG input $USER\n"
+                             "then log out and log in again.");
+        return;
+    }
+    if (!on) globalKeys->stop();
+
+    // щоб звук не запускався двічі, звичайні хоткеї вимикаємо
+    for (QShortcut *sc : std::as_const(shortcuts))
+        sc->setEnabled(!on);
+}
+
+void MainWindow::onGlobalKey(Qt::KeyboardModifiers mods, int key)
+{
+    // поки користувач призначає хоткей - не граємо
+    for (QWidget *w = QApplication::focusWidget(); w; w = w->parentWidget())
+        if (qobject_cast<QKeySequenceEdit*>(w)) return;
+
+    if (key == Qt::Key_Escape && !mods) {
+        player->stop();
+        micPlayer->stop();
+        return;
+    }
+
+    const QKeySequence pressed(QKeyCombination(mods, Qt::Key(key)));
+    for (int row = 0; row < ui->tableWidget->rowCount(); ++row) {
+        auto *edit = qobject_cast<QKeySequenceEdit*>(ui->tableWidget->cellWidget(row, 2));
+        if (edit->keySequence() == pressed) { playRow(row); return; }
+    }
 }
 // Find the Soundpad device and send the second player there
 void MainWindow::bindMicOutput()
@@ -284,14 +415,7 @@ void MainWindow::bindMicOutput()
         }
     }
 }
-// "About author" tab (not used now)
-// QWidget* MainWindow::buildAuthorTab()
-// {
-//     auto *tab = new QWidget(this);
-//     auto *lay = new QVBoxLayout(tab);
-//     lay->setAlignment(Qt::AlignCenter);
-//     return tab;
-// }
+
 
 // Constructor: runs when the program starts
 MainWindow::MainWindow(QWidget *parent)
@@ -316,7 +440,7 @@ MainWindow::MainWindow(QWidget *parent)
     devices = new QMediaDevices(this);
     connect(devices, &QMediaDevices::audioOutputsChanged, this, [this]() { bindMicOutput(); });
     if (vmic.start())
-        QTimer::singleShot(500, this, [this]() { bindMicOutput(); });
+   //     QTimer::singleShot(500, this, [this]() { bindMicOutput(); });
 
     // Sound table: name, path, hotkey
     ui->tableWidget->setColumnCount(3);
@@ -335,7 +459,6 @@ MainWindow::MainWindow(QWidget *parent)
     backdropLayout->setContentsMargins(0, 0, 0, 0);
     backdropLayout->addWidget(tabs);
     setCentralWidget(backdrop);
-  //  Avtor(this).exec();
 
     // Theme list: built-in, saved backgrounds, "add" item
     themeBox = new QComboBox(this);
@@ -345,20 +468,25 @@ MainWindow::MainWindow(QWidget *parent)
         if (QFileInfo::exists(p))
             themeBox->addItem(QFileInfo(p).fileName(), p);
     themeBox->addItem(kAddBackground);
-    ui->menubar->setCornerWidget(themeBox);
+    globalBox = new QCheckBox("Global hotkeys", this);
+    auto *corner = new QWidget(this);
+    auto *cornerLay = new QHBoxLayout(corner);
+    cornerLay->setContentsMargins(0, 0, 0, 0);
+    cornerLay->addWidget(globalBox);
+    cornerLay->addWidget(themeBox);
+    ui->menubar->setCornerWidget(corner);
+
+    globalKeys = new GlobalHotkeys(this);
+    globalKeys->onKey = [this](Qt::KeyboardModifiers m, int k) { onGlobalKey(m, k); };
+    connect(globalBox, &QCheckBox::toggled, this, &MainWindow::setGlobalHotkeys);
     // Signal "item changed" -> slot applyTheme
     connect(themeBox, &QComboBox::currentIndexChanged,
             this, &MainWindow::applyTheme);
     applyTheme(0);
 
-    Avtor(this).exec();
 
-    auto *btn=new QPushButton("Stop",soundTab);
-    btn->setGeometry(1000,200,30,22);
-    connect(btn,&QPushButton::clicked,this,[this](){
-        player->stop();
-        micPlayer->stop();
-    });
+
+
 
     // Menu action: remove the current background (not built-in themes)
     auto *removeAct = ui->menubar->addAction("Remove background");
@@ -384,7 +512,17 @@ MainWindow::MainWindow(QWidget *parent)
     auto *stopSc = new QShortcut(QKeySequence(Qt::Key_Escape), this);
     connect(stopSc, &QShortcut::activated, player, &QMediaPlayer::stop);
     connect(stopSc, &QShortcut::activated, micPlayer, &QMediaPlayer::stop);
+    // Выделение целых строк; Ctrl+клик и Shift+клик выделяют несколько
+    ui->tableWidget->setSelectionBehavior(QAbstractItemView::SelectRows);
+    ui->tableWidget->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    // Двойной клик только играет звук, без редактирования ячейки
+    ui->tableWidget->setEditTriggers(QAbstractItemView::NoEditTriggers);
 
+    // Delete удаляет выделенные звуки
+    auto *deleteSc = new QShortcut(QKeySequence(Qt::Key_Delete), ui->tableWidget);
+    deleteSc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(deleteSc, &QShortcut::activated, this, &MainWindow::deleteSelected);
+    readSounds(autoSavePath());
 
 }
 
@@ -393,5 +531,7 @@ MainWindow::MainWindow(QWidget *parent)
 // Destructor: free the UI memory
 MainWindow::~MainWindow()
 {
+    writeSounds(autoSavePath());
+    QSettings("soundpad", "soundpadm").setValue("globalHotkeys", globalBox->isChecked());
     delete ui;
 }
