@@ -20,6 +20,12 @@
 #include "Backdrop.h"
 #include <QMediaDevices>
 #include <QAudioDevice>
+#include <QHash>
+#include <QCheckBox>
+#include <QKeySequenceEdit>
+#include "GlobalHotkeys.h"
+#include <QEvent>
+#include <QKeyEvent>
 
 QT_BEGIN_NAMESPACE
 namespace Ui {
@@ -48,6 +54,22 @@ private:
     QComboBox *modeBox;
     QTextEdit *logBox;
 
+    QHash<QKeySequenceEdit*, QShortcut*> shortcuts;
+
+    GlobalHotkeys *globalKeys = nullptr;
+    QCheckBox *globalBox = nullptr;
+
+    void addSoundRow(const QString &path, const QKeySequence &key = QKeySequence());
+    void deleteSelected();
+    void saveSounds();
+    void loadSounds();
+    bool writeSounds(const QString &path);
+    bool readSounds(const QString &path);
+    static QString autoSavePath();
+    void setGlobalHotkeys(bool on);
+    void onGlobalKey(Qt::KeyboardModifiers mods, int key);
+
+
     QWidget* buildEditTab();
     void runEdit();
 
@@ -63,7 +85,7 @@ private:
 
     void playRow(int row);
     QComboBox *themeBox;
-    QVector<QShortcut*> shortcuts;   //1key in table
+
 
     VirtualMic vmic;
     QMediaPlayer *micPlayer;

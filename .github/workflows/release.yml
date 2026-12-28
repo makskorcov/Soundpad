@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          modules: qtmultimedia
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-render-util0 libxcb-image0 libpulse0
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Pack AppImage
+        run: |
+          base=https://github.com/linuxdeploy
+          wget -q $base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q $base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          printf '[Desktop Entry]\nType=Application\nName=Soundpad\nExec=soundpadm\nIcon=soundpadm\nCategories=AudioVideo;\n' > soundpadm.desktop
+          printf '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" rx="48" fill="#2d2d2d"/><path d="M96 70v116l96-58z" fill="#FF5500"/></svg>\n' > soundpadm.svg
+          export APPIMAGE_EXTRACT_AND_RUN=1 QMAKE=$(which qmake) VERSION=${GITHUB_REF_NAME}
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir -e build/soundpadm -d soundpadm.desktop -i soundpadm.svg --plugin qt --output appimage
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: Soundpad-*.AppImage

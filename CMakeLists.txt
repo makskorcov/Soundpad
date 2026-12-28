@@ -15,9 +15,10 @@ qt_add_executable(soundpadm
 
     Zavdan.h
     Zastavka.h
-    Avtor.h
+
     VirtualMic.h
     Backdrop.h
+    GlobalHotkeys.h
 )
 
 target_link_libraries(soundpadm
